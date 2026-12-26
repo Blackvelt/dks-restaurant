@@ -94,108 +94,147 @@
         Modifiez les plats et les photos pour chaque jour.
       </p>
 
-      <div id="form-container"></div>
+      <div id="login">
+        <input
+          type="email"
+          id="email"
+          placeholder="E-mail"
+          autocomplete="username"
+        />
+        <input
+          type="password"
+          id="pass"
+          placeholder="Mot de passe"
+          autocomplete="current-password"
+        />
+        <button id="enter">Se connecter</button>
+        <div class="status" id="login-status"></div>
+      </div>
+      <div id="form-container" hidden></div>
+      <button id="logout" hidden>Se déconnecter</button>
     </div>
-
-    <!-- 1. On charge le fichier de config (généré par Vercel) -->
     <script src="js/config.js"></script>
-    <!-- 2. On charge Supabase -->
-    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
     <script>
-      // 3. Initialisation
-      const supabase = window.supabase.createClient(
+      const db = window.supabase.createClient(
         window.SUPABASE_URL,
         window.SUPABASE_ANON_KEY,
       );
       const JOURS = ["", "Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi"];
+      const el = (id) => document.getElementById(id);
+      const say = (node, text, bad) => {
+        node.textContent = text;
+        node.className = bad ? "status error" : "status";
+      };
 
-      // 4. Génération du formulaire
-      const container = document.getElementById("form-container");
-      let html = "";
-      for (let i = 1; i <= 5; i++) {
-        html += `
-      <div class="day-block" id="block-${i}">
-        <div class="day-title">${JOURS[i]}</div>
-        <input type="text" id="nom-${i}" placeholder="Nom du plat">
-        <textarea id="desc-${i}" placeholder="Description (ex: Riz, poulet, sauce)" rows="2"></textarea>
-        <img id="preview-${i}" class="img-preview" alt="Aperçu">
-        <input type="file" id="file-${i}" accept="image/*" onchange="previewImage(event, ${i})">
-        <button onclick="sauvegarder(${i})">Enregistrer ${JOURS[i]}</button>
-        <div class="status" id="status-${i}"></div>
-      </div>
-    `;
-      }
-      container.innerHTML = html;
+      el("form-container").innerHTML = [1, 2, 3, 4, 5]
+        .map(
+          (i) => `
+  <div class="day-block">
+    <div class="day-title">${JOURS[i]}</div>
+    <input id="nom-${i}" placeholder="Nom du plat">
+    <textarea id="desc-${i}" placeholder="Description" rows="2"></textarea>
+    <label><input type="checkbox" id="dispo-${i}" checked style="width:auto"> Plat proposé ce jour</label><br>
+    <label><input type="checkbox" id="unique-${i}" style="width:auto"> Une seule portion à 500 F</label>
+    <p>Photo (à changer si le plat change) :</p>
+    <img id="preview-${i}" class="img-preview" alt="Photo actuelle">
+    <input type="file" id="file-${i}" accept="image/*">
+    <button data-jour="${i}">Enregistrer ${JOURS[i]}</button>
+    <div class="status" id="status-${i}"></div>
+  </div>`,
+        )
+        .join("");
 
-      // 5. Fonction d'aperçu de l'image
-      function previewImage(event, jour) {
-        const file = event.target.files[0];
-        const preview = document.getElementById(`preview-${jour}`);
-        if (file) {
-          const reader = new FileReader();
-          reader.onload = function (e) {
-            preview.src = e.target.result;
-            preview.style.display = "block";
-          };
-          reader.readAsDataURL(file);
-        } else {
-          preview.style.display = "none";
-        }
+      function preview(i, src) {
+        el("preview-" + i).src = src;
+        el("preview-" + i).style.display = "block";
       }
 
-      // 6. Fonction pour sauvegarder
-      async function sauvegarder(jour) {
-        const nom = document.getElementById(`nom-${jour}`).value;
-        const desc = document.getElementById(`desc-${jour}`).value;
-        const file = document.getElementById(`file-${jour}`).files[0];
-        const status = document.getElementById(`status-${jour}`);
+      async function show() {
+        const {
+          data: { session },
+        } = await db.auth.getSession();
+        el("login").hidden = !!session;
+        el("form-container").hidden = el("logout").hidden = !session;
+        if (!session) return;
+        const { data, error } = await db.from("menu").select("*");
+        if (error)
+          return alert("Impossible de charger le menu : " + error.message);
+        data.forEach((m) => {
+          el("nom-" + m.jour).value = m.nom;
+          el("desc-" + m.jour).value = m.description || "";
+          el("dispo-" + m.jour).checked = m.disponible;
+          el("unique-" + m.jour).checked = m.prix_unique;
+          if (m.image_url) preview(m.jour, m.image_url);
+        });
+      }
 
-        if (!nom) return alert("Veuillez mettre un nom de plat.");
+      el("enter").onclick = async () => {
+        const { error } = await db.auth.signInWithPassword({
+          email: el("email").value.trim(),
+          password: el("pass").value,
+        });
+        if (error)
+          return say(
+            el("login-status"),
+            "E-mail ou mot de passe refusé, ou pas de connexion.",
+            true,
+          );
+        show();
+      };
+      el("logout").onclick = async () => {
+        await db.auth.signOut();
+        location.reload();
+      };
 
-        status.className = "status";
-        status.textContent = "Enregistrement en cours...";
-        let imageUrl = null;
+      el("form-container").addEventListener("change", (e) => {
+        if (e.target.type === "file" && e.target.files[0])
+          preview(
+            e.target.id.split("-")[1],
+            URL.createObjectURL(e.target.files[0]),
+          );
+      });
 
+      el("form-container").addEventListener("click", async (e) => {
+        const b = e.target.closest("button");
+        if (!b) return;
+        const i = Number(b.dataset.jour),
+          status = el("status-" + i),
+          file = el("file-" + i).files[0];
+        const row = {
+          jour: i,
+          nom: el("nom-" + i).value.trim(),
+          description: el("desc-" + i).value.trim(),
+          disponible: el("dispo-" + i).checked,
+          prix_unique: el("unique-" + i).checked,
+        };
+        if (!row.nom) return say(status, "Écrivez le nom du plat.", true);
+        b.disabled = true;
+        say(status, "Enregistrement en cours...");
         try {
-          // Upload de l'image si présente
           if (file) {
-            const fileName = `jour-${jour}-${Date.now()}.jpg`;
-            const { data, error } = await supabase.storage
-              .from("plats")
-              .upload(fileName, file, { upsert: true });
-
+            const name = `jour-${i}-${Date.now()}.${file.name.split(".").pop()}`;
+            const { error } = await db.storage.from("plats").upload(name, file);
             if (error) throw error;
-            const { data: publicUrl } = supabase.storage
+            row.image_url = db.storage
               .from("plats")
-              .getPublicUrl(fileName);
-            imageUrl = publicUrl.publicUrl;
+              .getPublicUrl(name).data.publicUrl;
           }
-
-          // Préparation des données
-          const dataToSave = { jour, nom, description: desc, disponible: true };
-          if (imageUrl) dataToSave.image_url = imageUrl;
-
-          // Vérifier si le jour existe déjà
-          const { data: existing } = await supabase
+          const { data, error } = await db
             .from("menu")
-            .select("id")
-            .eq("jour", jour)
-            .single();
-
-          if (existing) {
-            await supabase.from("menu").update(dataToSave).eq("jour", jour);
-          } else {
-            await supabase.from("menu").insert(dataToSave);
-          }
-
-          status.textContent = "✅ Enregistré avec succès !";
-          setTimeout(() => (status.textContent = ""), 3000);
-        } catch (e) {
-          console.error(e);
-          status.className = "status error";
-          status.textContent = "❌ Erreur : " + e.message;
+            .upsert(row, { onConflict: "jour" })
+            .select();
+          if (error) throw error;
+          if (!data.length) throw new Error("Aucune ligne modifiée.");
+          el("file-" + i).value = "";
+          say(status, "✅ Enregistré");
+        } catch (err) {
+          say(status, "❌ Non enregistré : " + err.message, true);
         }
-      }
+        b.disabled = false;
+      });
+
+      show();
     </script>
   </body>
 </html>

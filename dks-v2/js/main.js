@@ -3,59 +3,15 @@ const $ = (s) => document.querySelector(s);
 const fmt = (n) => n.toLocaleString("fr-FR") + " F";
 const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/* ---------- Données ---------- */
-const DISHES = [
-  {
-    id: "ayimolou",
-    name: "Ayimolou",
-    cat: "Riz",
-    img: "images/ayimolou.jpg",
-    desc: "Riz-haricots, sauce rouge, œuf et poisson frit.",
-  },
-  {
-    id: "riz",
-    name: "Riz sauté au poulet",
-    cat: "Riz",
-    img: "images/riz.jpg",
-    desc: "Riz sauté aux petits légumes et morceaux de poulet.",
-  },
-  {
-    id: "attieke",
-    name: "Attiéké et poisson frit",
-    cat: "Attiéké",
-    img: "images/attieke.jpg",
-    desc: "Attiéké, poisson frit, oignons et piment frais.",
-  },
-  {
-    id: "pate",
-    name: "Pâte rouge et poulet grillé",
-    cat: "Pâte",
-    img: "images/pate.jpg",
-    desc: "Pâte rouge, poulet grillé et salade de piment.",
-  },
-  {
-    id: "spag-poulet",
-    name: "Spaghettis au poulet",
-    cat: "Spaghettis",
-    img: "images/spaghettis-poulet.jpg",
-    desc: "Spaghettis en sauce, poulet doré.",
-  },
-  {
-    id: "spag-omelette",
-    name: "Spaghettis à l’omelette",
-    cat: "Spaghettis",
-    img: "images/spaghettis-omelette.jpg",
-    desc: "Spaghettis aux légumes et omelette.",
-  },
-  {
-    id: "sandwich",
-    name: "Sandwich + Jus",
-    cat: "En-cas",
-    img: "images/sandwich.jpg",
-    desc: "Pain frais, thon, crudités. Servi avec un jus.",
-  },
-];
-const RV = { 1: "Ayimolou", 4: "Sandwich + jus", 5: "Attiéké" };
+/* ---------- Données (Supabase) ---------- */
+let db = null;
+try {
+  db = window.supabase.createClient(
+    window.SUPABASE_URL,
+    window.SUPABASE_ANON_KEY,
+  );
+} catch (e) {}
+let DISHES = []; // le plat de demain uniquement
 const DAYS_FR = [
   "dimanche",
   "lundi",
@@ -65,6 +21,19 @@ const DAYS_FR = [
   "vendredi",
   "samedi",
 ];
+const esc = (s) =>
+  String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+// Togo = UTC
+const tomorrow = () => new Date(Date.now() + 864e5);
+const closed = () => new Date().getUTCHours() >= 22; // limite : 22 h
+const dateKey = () => tomorrow().toISOString().slice(0, 10);
+const dateText = () =>
+  tomorrow().toLocaleDateString("fr-FR", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    timeZone: "UTC",
+  });
 
 /* ---------- Menu mobile, progression, année ---------- */
 const burger = $(".burger"),
@@ -89,37 +58,6 @@ addEventListener(
   { passive: true },
 );
 $("#year").textContent = new Date().getFullYear();
-
-/* ---------- Rendez-vous du jour ---------- */
-(function () {
-  const d = new Date().getDay();
-  let next = null,
-    wait = 0;
-  if (!RV[d])
-    for (let i = 1; i <= 7; i++) {
-      const n = (d + i) % 7;
-      if (RV[n]) {
-        next = n;
-        wait = i;
-        break;
-      }
-    }
-  const banner = $("#banner span");
-  if (RV[d]) banner.textContent = "Aujourd’hui : " + RV[d].toLowerCase();
-  else
-    banner.textContent =
-      "Prochain rendez-vous : " +
-      RV[next].toLowerCase() +
-      (wait === 1 ? " demain" : " " + DAYS_FR[next]);
-  document.querySelectorAll(".day").forEach((c) => {
-    const n = Number(c.dataset.day);
-    if (n === d) {
-      c.classList.add("today");
-      c.dataset.tag = "Aujourd’hui";
-    } else if (n === next)
-      c.dataset.tag = wait === 1 ? "Demain" : "Dans " + wait + " jours";
-  });
-})();
 
 /* ---------- Compteur 1000 ---------- */
 (function () {
@@ -150,10 +88,13 @@ document.querySelectorAll(".reveal").forEach((el) => io.observe(el));
 /* ---------- Panier ---------- */
 let cart = {};
 try {
-  cart = JSON.parse(localStorage.getItem("dks-cart")) || {};
+  // Un panier préparé pour un autre jour de livraison est abandonné
+  if (localStorage.getItem("dks-date") === dateKey())
+    cart = JSON.parse(localStorage.getItem("dks-cart")) || {};
 } catch (e) {}
 const save = () => {
   try {
+    localStorage.setItem("dks-date", dateKey());
     localStorage.setItem("dks-cart", JSON.stringify(cart));
   } catch (e) {}
 };
@@ -183,9 +124,9 @@ function add(id, price) {
   save();
   refresh();
   const portion =
-    price === 500 && id !== "sandwich"
+    price === 500 && !dish(id).single
       ? " (Petite)"
-      : price === 1000
+      : price === 1000 && !dish(id).single
         ? " (Grande)"
         : "";
   toast("Ajouté : " + dish(id).name + portion);
@@ -207,44 +148,29 @@ function refresh() {
 
 /* ---------- Grille de plats + filtres ---------- */
 let current = DISHES;
-const cats = ["Tous", ...new Set(DISHES.map((d) => d.cat))];
-$("#chips").innerHTML = cats
-  .map(
-    (c, i) =>
-      `<button class="chip" aria-pressed="${i === 0}" data-c="${c}">${c}</button>`,
-  )
-  .join("");
-$("#chips").addEventListener("click", (e) => {
-  const b = e.target.closest(".chip");
-  if (!b) return;
-  document
-    .querySelectorAll(".chip")
-    .forEach((x) => x.setAttribute("aria-pressed", x === b));
-  renderGrid(b.dataset.c);
-});
 
-function renderGrid(c = "Tous") {
-  current = c === "Tous" ? DISHES : DISHES.filter((d) => d.cat === c);
+function renderGrid() {
+  current = DISHES;
   $("#grid").innerHTML = current
     .map((d, i) => {
       // Si c'est le sandwich (pas de choix de portion), on affiche un seul bouton
-      const isSandwich = d.id === "sandwich";
-      const buttons = isSandwich
+      const single = d.single;
+      const buttons = single
         ? `<button data-id="${d.id}" data-p="500">+ 500 F</button>`
         : `<button data-id="${d.id}" data-p="500">+ Petite</button><button data-id="${d.id}" data-p="1000">+ Grande</button>`;
 
-      const priceLine = isSandwich
+      const priceLine = single
         ? `<p class="price-line"><b>500 F</b></p>`
         : `<p class="price-line"><b>Petite : 500 F</b> ou <b>Grande : 1000 F</b></p>`;
 
       return `
     <article class="dish" style="animation-delay:${i * 70}ms">
-      <div class="ph"><img src="${d.img}" alt="${d.name}" data-i="${i}" loading="lazy"></div>
+      <div class="ph"><img src="${esc(d.img)}" alt="${esc(d.name)}" data-i="${i}" loading="lazy"></div>
       <div class="body">
-        <h3>${d.name}</h3>
+        <h3>${esc(d.name)}</h3>
         ${priceLine}
-        <p>${d.desc}</p>
-        <div class="add" style="${isSandwich ? "grid-template-columns: 1fr;" : ""}">
+        <p>${esc(d.desc)}</p>
+        <div class="add" style="${single ? "grid-template-columns: 1fr;" : ""}">
           ${buttons}
         </div>
       </div>
@@ -259,8 +185,6 @@ $("#grid").addEventListener("click", (e) => {
   const im = e.target.closest("img");
   if (im) openBox(+im.dataset.i);
 });
-renderGrid();
-
 /* ---------- Photo agrandie (flèches, clavier, balayage) ---------- */
 const box = $("#lightbox");
 let bi = 0;
@@ -306,12 +230,12 @@ function renderCart() {
     ? es
         .map((x) => {
           let portionText = "";
-          if (x.d.id !== "sandwich") {
+          if (!x.d.single) {
             portionText = x.price === 500 ? "Petite portion" : "Grande portion";
             portionText += " · ";
           }
           return `
-    <li><span class="nm">${x.d.name}</span><span class="sub">${portionText}${fmt(x.q * x.price)}</span>
+    <li><span class="nm">${esc(x.d.name)}</span><span class="sub">${portionText}${fmt(x.q * x.price)}</span>
     <span class="stepper"><button data-k="${x.k}" data-s="-1" aria-label="Retirer un">−</button><b>${x.q}</b><button data-k="${x.k}" data-s="1" aria-label="Ajouter un">+</button></span></li>`;
         })
         .join("")
@@ -355,6 +279,11 @@ $("#clear").onclick = () => {
 
 /* ---------- Envoi WhatsApp ---------- */
 $("#send").onclick = () => {
+  if (closed()) return alert("Les commandes sont fermées depuis 22 h.");
+  if (localStorage.getItem("dks-date") !== dateKey()) {
+    alert("La journée a changé. La page va se recharger avec le nouveau plat.");
+    return location.reload();
+  }
   const mode =
     document.querySelector("input[name=mode]:checked")?.value || "emporter";
   const liv = mode === "livraison";
@@ -367,7 +296,7 @@ $("#send").onclick = () => {
   const lines = entries()
     .map((x) => {
       let portion = "";
-      if (x.d.id !== "sandwich") {
+      if (!x.d.single) {
         portion = x.price === 500 ? " (Petite)" : " (Grande)";
       }
       return `▪️ ${x.q} × ${x.d.name}${portion}`;
@@ -376,6 +305,7 @@ $("#send").onclick = () => {
 
   const msg =
     `*NOUVELLE COMMANDE ${ref}* 🍽️\n\n` +
+    `📅 *Pour le :* ${dateText()}\n` +
     `👤 *Client :* ${name}\n` +
     `📍 *Mode :* ${liv ? "Livraison sur le campus" : "À emporter / Sur place"}\n` +
     (liv && place ? `🏢 *Lieu :* ${place}\n` : "") +
@@ -391,3 +321,51 @@ $("#send").onclick = () => {
 };
 
 refresh();
+
+/* ---------- Chargement du menu ---------- */
+async function loadMenu() {
+  const grid = $("#grid"),
+    banner = $("#banner span");
+  try {
+    const { data, error } = await db
+      .from("menu")
+      .select("*")
+      .eq("disponible", true)
+      .order("jour");
+    if (error) throw error;
+    $(".days").innerHTML = data
+      .map(
+        (m) =>
+          `<article class="day"><img src="${esc(m.image_url || "images/riz.jpg")}" alt="${esc(m.nom)}"><div><p>${DAYS_FR[m.jour]}</p><h3>${esc(m.nom)}</h3></div></article>`,
+      )
+      .join("");
+    const m = closed()
+      ? null
+      : data.find((x) => x.jour === tomorrow().getUTCDay());
+    DISHES = m
+      ? [
+          {
+            id: "j" + m.jour,
+            name: m.nom,
+            desc: m.description,
+            img: m.image_url || "images/riz.jpg",
+            single: m.prix_unique,
+          },
+        ]
+      : [];
+    banner.textContent = m
+      ? `Pour ${dateText()} : ${m.nom}`
+      : closed()
+        ? "Commandes fermées depuis 22 h"
+        : "Pas de commande aujourd’hui";
+    renderGrid();
+    if (!m)
+      grid.innerHTML = `<p class="lead">${banner.textContent}. Commandez la veille du repas, avant 22 h.</p>`;
+    refresh();
+  } catch (e) {
+    console.error(e);
+    banner.textContent = "Menu indisponible";
+    grid.innerHTML = `<p class="lead">Le menu ne charge pas. <a href="https://wa.me/${PHONE}">Commandez sur WhatsApp</a>.</p>`;
+  }
+}
+loadMenu();
