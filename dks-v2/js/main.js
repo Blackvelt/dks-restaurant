@@ -356,11 +356,11 @@ async function loadMenu() {
     banner.textContent = m
       ? `Pour ${dateText()} : ${m.nom}`
       : closed()
-        ? "Commandes fermées depuis 22 h"
+        ? "Commandes fermées depuis 22h"
         : "Pas de commande aujourd’hui";
     renderGrid();
     if (!m)
-      grid.innerHTML = `<p class="lead">${banner.textContent}. Commandez la veille du repas, avant 22 h.</p>`;
+      grid.innerHTML = `<p class="lead">${banner.textContent}. Commandez la veille du repas, avant 22h.</p>`;
     refresh();
   } catch (e) {
     console.error(e);
